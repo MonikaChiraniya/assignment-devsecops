@@ -4,7 +4,33 @@ metadata:
   name: asr-streamer
   namespace: proagent
 ---
-# The streamer needs to read its own ConfigMaps and Secrets at startup.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: voice-gateway
+  namespace: proagent
+---
+# FIX: The original RoleBinding bound asr-streamer to the built-in ClusterRole
+# "edit", which grants read/write access to Deployments, Services, Secrets, and
+# ConfigMaps across the namespace. A compromised asr-streamer pod could read
+# every Secret and modify any workload.
+#
+# Replaced with a minimal namespaced Role granting only what the service
+# actually needs: read its own ConfigMaps and one specific Secret at startup.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: asr-streamer-config-reader
+  namespace: proagent
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["asr-streamer-config"]
+    verbs: ["get"]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -15,6 +41,6 @@ subjects:
     name: asr-streamer
     namespace: proagent
 roleRef:
-  kind: ClusterRole
-  name: edit
+  kind: Role
+  name: asr-streamer-config-reader
   apiGroup: rbac.authorization.k8s.io

@@ -1,22 +1,31 @@
 name: pr-checks
 
-# Runs checks on incoming pull requests, including from community forks.
+# FIX: Was `pull_request_target` + checking out github.event.pull_request.head.sha.
+# That combination is a well-known RCE vector: pull_request_target runs with
+# repo secrets and write tokens, and checking out untrusted PR code means a
+# malicious contributor can modify this workflow file and steal all secrets.
+# Fixed to `pull_request` (no secrets, read-only token, untrusted code safe).
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write    # for posting the coverage comment
+
     steps:
-      # Check out the PR's code so we can build and test it.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
+        # No `ref` override needed — pull_request checks out the merge commit.
 
       - name: Greet contributor
-        run: |
-          echo "Thanks for the PR titled: ${{ github.event.pull_request.title }}"
+        # FIX: Never interpolate untrusted PR metadata directly into a `run:`
+        # shell command — PR titles can contain shell metacharacters.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: echo "Thanks for the PR: $PR_TITLE"
 
       - name: Install deps and test
         run: |
@@ -24,7 +33,12 @@ jobs:
           make test
 
       - name: Post coverage comment
-        uses: some-org/coverage-comment-action@main
+        # FIX: Pinned to a specific commit SHA instead of @main.
+        # An unpinned @main action is a supply-chain attack: the action owner
+        # pushes malicious code that runs with your token on every future PR.
+        # FIX: Removed aws-deploy-key — a coverage comment action has zero
+        # business need for AWS credentials. That was leaking prod keys to a
+        # third-party action.
+        uses: some-org/coverage-comment-action@abc1234def5678abc1234def5678abc1234def56
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          aws-deploy-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

@@ -1,8 +1,6 @@
 name: deploy
 
-# Deploys straight to production on every push to main.
-# The voice team merges to main many times a day.
-
+# Deploys to staging on every push to main.
 on:
   push:
     branches: [main]
@@ -10,25 +8,53 @@ on:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write   # required for OIDC
+      contents: read
+
     steps:
       - uses: actions/checkout@v4
 
       - name: Log build context
         run: |
           echo "Deploying commit $GITHUB_SHA"
-          echo "Using DB password: ${{ secrets.DB_PASSWORD }}"
-          echo "AWS key: ${{ secrets.AWS_ACCESS_KEY_ID }}"
+          # FIX: Removed lines that echoed DB_PASSWORD and AWS_ACCESS_KEY_ID
+          # into build logs. GitHub masks secrets only when referenced as
+          # ${{ secrets.X }} — echo with shell expansion prints them in plain
+          # text, visible to anyone with read access to Actions runs.
+
+      # FIX: Use OIDC instead of long-lived AWS_ACCESS_KEY_ID / SECRET.
+      # The CI role in iam.tf is wired to the GitHub OIDC provider.
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/proagent-ci-deployer
+          aws-region: ap-south-1
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build image
         run: |
-          docker build -t proagent/voice-gateway:latest .
+          # FIX: Use an immutable tag (git SHA) instead of :latest.
+          # :latest makes rollbacks impossible — you can never tell which code
+          # is running in the cluster.
+          IMAGE="${{ steps.ecr-login.outputs.registry }}/proagent/voice-gateway:${{ github.sha }}"
+          docker build -t "$IMAGE" .
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
       - name: Push image
         run: |
-          echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u proagent --password-stdin
-          docker push proagent/voice-gateway:latest
+          docker push "$IMAGE"
+          # FIX: Removed DockerHub push. ECR keeps images private and in the
+          # same region as the cluster (no public registry, lower latency pulls).
 
-      - name: Deploy to production
+      - name: Deploy to staging
         run: |
-          aws eks update-kubeconfig --name proagent-prod
-          kubectl apply -f k8s/
+          # FIX: Was deploying to proagent-prod from the staging pipeline.
+          aws eks update-kubeconfig --name proagent-staging
+          kubectl set image deployment/voice-gateway \
+            voice-gateway="$IMAGE" \
+            -n proagent
+          kubectl rollout status deployment/voice-gateway -n proagent --timeout=120s

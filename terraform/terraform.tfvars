@@ -1,4 +1,9 @@
-# Committed so the pipeline and teammates can apply without extra setup.
-aws_access_key = "AKIA47XKMPLE9Q2ZR8TD"
-aws_secret_key = "wJal4XUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY42"
-db_password    = "Pr0d1gal-Staging-2024!"
+# DO NOT put real credentials here. Use environment variables or a secrets manager.
+#
+# For local runs, export:
+#   export TF_VAR_aws_access_key=...
+#   export TF_VAR_aws_secret_key=...
+#   export TF_VAR_db_password=...
+#
+# In CI, inject via OIDC (no long-lived keys needed) and pass db_password
+# from AWS Secrets Manager or GitHub Actions secrets — never committed to git.

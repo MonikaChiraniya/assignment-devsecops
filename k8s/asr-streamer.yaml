@@ -15,12 +15,22 @@ spec:
       labels:
         app: asr-streamer
     spec:
-      # Streaming speech-to-text. Sits directly on the live call path; the voice
-      # SLO (sub-1s end to end) depends on this staying responsive.
-      terminationGracePeriodSeconds: 5
+      serviceAccountName: asr-streamer
+      # FIX: Increased from 5s. The asr-streamer sits on live call paths;
+      # 5s is not enough for in-flight streams to drain cleanly. 30s gives the
+      # gateway time to stop routing new calls and existing streams to finish.
+      # Tune based on actual P99 call duration.
+      terminationGracePeriodSeconds: 30
       containers:
         - name: asr-streamer
           image: proagent/asr-streamer:1.4.2
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 9090
           resources:
@@ -30,22 +40,30 @@ spec:
             limits:
               cpu: "500m"
               memory: "1Gi"
-          # Liveness hits an endpoint that verifies the Postgres + Redis
-          # connections are live before returning 200.
+          # FIX: Liveness probe was hitting /health/deep which checks Postgres
+          # and Redis connections. A transient DB hiccup (10s at
+          # failureThreshold=2, periodSeconds=5) kills the pod and restarts it
+          # — cascading a storage blip into an application outage.
+          #
+          # Liveness must only check that the process itself is alive.
+          # Dependency health belongs in readiness only.
           livenessProbe:
             httpGet:
-              path: /health/deep
+              path: /health/live
               port: 9090
-            initialDelaySeconds: 5
-            periodSeconds: 5
-            failureThreshold: 2
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          # Readiness checks the full stack — if DB is down, stop routing here
+          # without killing the pod.
           readinessProbe:
             httpGet:
               path: /health/deep
               port: 9090
-            periodSeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
 ---
-# Lock down namespace traffic: default-deny, then allow the gateway in.
+# Lock down namespace traffic: default-deny, then selectively allow.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -66,7 +84,26 @@ spec:
       ports:
         - port: 9090
   egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: voice-gateway
+    # FIX: Original policy only allowed egress to voice-gateway pods. The
+    # asr-streamer connects to Postgres + Redis (confirmed by the health probe),
+    # but that traffic was blocked. The liveness probe would always fail,
+    # creating a permanent restart loop. Added required backing-service egress.
+    #
+    # Postgres (RDS — outside the cluster, VPC-internal)
+    - ports:
+        - port: 5432
+          protocol: TCP
+    # Redis
+    - ports:
+        - port: 6379
+          protocol: TCP
+    # DNS — needed for any hostname resolution
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # kube-apiserver (for ServiceAccount token refresh)
+    - ports:
+        - port: 443
+          protocol: TCP

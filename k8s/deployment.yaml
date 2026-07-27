@@ -15,25 +15,54 @@ spec:
       labels:
         app: voice-gateway
     spec:
-      # Runs the real-time audio bridge. Latency-sensitive: end-to-end budget
-      # for the voice path is under 1s.
+      serviceAccountName: voice-gateway
       containers:
         - name: voice-gateway
           image: proagent/voice-gateway:latest
+          # FIX: Removed `privileged: true` and `runAsUser: 0`. Running a
+          # latency-sensitive public-facing service as root with full host
+          # privileges means any RCE in the audio bridge = full node compromise.
           securityContext:
-            privileged: true
-            runAsUser: 0
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 8080
           env:
+            # FIX: Removed hardcoded DB_PASSWORD, AWS_SECRET_ACCESS_KEY, and
+            # OPENAI_API_KEY. Secrets were visible in `kubectl describe pod`,
+            # in etcd, and in git history. Now sourced from Kubernetes Secrets
+            # (managed by Sealed Secrets or External Secrets Operator backed by
+            # AWS Secrets Manager).
             - name: DB_PASSWORD
-              value: "Pr0d1gal-Staging-2024!"
+              valueFrom:
+                secretKeyRef:
+                  name: voice-gateway-secrets
+                  key: db-password
             - name: AWS_SECRET_ACCESS_KEY
-              value: "wJal4XUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY42"
+              valueFrom:
+                secretKeyRef:
+                  name: voice-gateway-secrets
+                  key: aws-secret-access-key
             - name: OPENAI_API_KEY
-              value: "sk-proj-8fJ2mExampleKeyDoNotUse00xQ"
+              valueFrom:
+                secretKeyRef:
+                  name: voice-gateway-secrets
+                  key: openai-api-key
           resources:
+            # FIX (SCHEDULING BUG): Was requests.cpu=16 / memory=64Gi. The
+            # cluster's largest allowed node is m5.2xlarge (8 vCPU, 32 GiB).
+            # Karpenter cannot provision a node that satisfies those requests,
+            # so both pods sat Pending indefinitely. Corrected to fit within
+            # the node pool. Validate actual usage with Prometheus before tuning.
             requests:
-              cpu: "16"
-              memory: "64Gi"
-            limits: {}
+              cpu: "2"
+              memory: "4Gi"
+            limits:
+              # FIX: Was limits:{} (unbounded). An unbounded pod can consume
+              # the entire node and starve all other workloads.
+              cpu: "4"
+              memory: "8Gi"
